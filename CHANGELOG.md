@@ -15,6 +15,315 @@ entry is an incomplete change. `AGENTS.md` repeats this rule for agents.
 
 ---
 
+## 2026-12-20 — TV state: TV Plus still prelaunched after its 8.3.025 update; launcher path found, targeted manifest change pending cold boot
+
+Owner reported Samsung TV Plus still opening after a restart. The two settings
+from the 2026-11-13 fix still read correctly in system and user:
+`autorun_tv_plus = False`, `auto_start = 1`,
+`/opt/usr/apps/tvplus_autorun_enable` absent, `startup_appid` and
+`booting_appid_backup = com.samsung.tv.csfs` (Home). Several follow-up leads
+were tested on real cold boots; none of the earlier hypotheses was sufficient.
+
+- **App updates after the original fix:** `HEPsqFNie0` (TV Plus) went
+  8.2.008 -> 8.3.016 on 2026-11-25 -> 8.3.025 on 2026-12-02, from
+  `/var/log/appfw/app-installers/installation-history.log`. The 2026-11-13
+  verification was against 8.2.008. All three update gates still read off.
+- **Stale boot-source flag (cleared, not sufficient):**
+  `/opt/usr/apps/bstr_tvplus_mode` (2026-11-05) and `bstr_csfs_mode`
+  (2026-11-13) both existed. `boot-helper-dyboost-tv` prefers the TV Plus file
+  when both exist. It was moved to
+  `/opt/usr/data/bstr_tvplus_mode.bak-20261220`, `/tmp/tvplus_ready` removed,
+  and the next cold boot still launched TV Plus with only `bstr_csfs_mode`
+  present.
+- **Recent-use prelaunch state (cleared, not sufficient):** TV Plus had
+  `use_count=67` and a launch date in `widgetinfo` in
+  `/opt/dbspace/.webappservice.db`. Those fields for
+  `HEPsqFNie0.tvplusstandalone` and `com.samsung.tv.tvPlusDeeplinker` were
+  zeroed (backup `/opt/usr/data/webappservice.db.bak-20261220-recent`); the
+  next cold boot relaunched TV Plus and recreated the use record.
+- **Last-source keys (reset, overwritten at boot):** set `db/boot/last_service`
+  to `dtv`, cleared `db/bms-service/current_serviceid`, and set
+  `db/appfw/current_fullscreen_appid_backup` to Home in both layers (original
+  values saved in `/opt/usr/data/tvplus-autostart-state-20261220.bak`). The next
+  boot put them back to `vc-service` / the TV Plus service id / TV Plus.
+- **Actual caller found in the early boot process arguments:** the TV Plus
+  process was launched with `caller_process=org.tizen.litewebappservice`,
+  `caller_pid=835`, and `launch_mode=backgroundAtStartup`. Both Home and the
+  TV Plus process were running within the first seconds; TV Plus was
+  fullscreen by t=38.9 s, before the root payload was available. This is
+  Tizen **prelaunch** of a recently used web app, not `autorun_tv_plus` or
+  `app-boot-manager`. Disassembly of
+  `/usr/apps/org.tizen.litewebappservice/bin/litewebappservice` confirms the
+  `backgroundAtStartup` preload path and
+  `was_inner_check_recently_used_app`; its `wepPreload` routine runs at
+  service start and `db/first_screen/type`, `booting_appid` and
+  `current_fullscreen_appid` read Home at that point.
+- **Current targeted change (cold boot pending):** TV Plus's runtime manifest
+  `/opt/usr/apps/HEPsqFNie0/res/config.xml` advertised
+  `prelaunch.support=true`; it now says `false`
+  (backup `/opt/usr/data/tvplus-prelaunch-res-config.bak`). The inner package
+  copy `res/wgt/config.xml` is read-only and still says `true` (backup
+  `/opt/usr/data/tvplus-prelaunch-wgt-config.bak`); it is not yet known which
+  copy `litewebappservice` uses. TV Plus was **not disabled** and remains
+  installed; a cold boot after this edit is the remaining check. A TV Plus
+  update can overwrite the edited manifest.
+
+`docs/TVPLUS-AUTOSTART.md` was rewritten with the three-layer chronology,
+exact evidence, backups, revert steps and verification criteria. The previous
+2026-11-13 two-key instructions remain necessary but are not sufficient for
+the updated TV Plus. Do not disable TV Plus without a fresh owner decision:
+the owner declined disabling because it also blocks manual launching.
+
+## 2026-12-20 — tests: lock the generated-busname / D-Bus stall regression into live health and failure fixtures
+
+**Why:** v50 fixed the masked-`data-service` soundbar stall, but the original
+tests could not have caught it: the service was correctly masked and stopped,
+the dependency gate checked only systemd `Requires=`, and `tv_health` checked
+only listed services. Nothing asserted the state of the generated
+`/run/systemd/generator.late/*.busname` activation units, or compared the
+payload's `busnames=` claim with the live TV.
+
+- `tools/tv_health.py` gains the 17th check, **`dbusnames`**. It asks the TV
+  which generated `.busname` units map to the current mask list, requires each
+  to be `inactive` or `failed`, and requires the newest mask beacon's
+  `busnames=<found>/<left>` to match the live count with `left=0`. A missing
+  field, unreadable live state, a leftover, an active unit or a count mismatch
+  fails the check. This is independent of the payload's self-report.
+- `tools/test_tv_health.py` grows from 16 to 17 checks, adds five `dbusnames`
+  mutations (live unit active, live state unreadable, beacon field missing,
+  beacon leftover, live/beacon count mismatch), and exercises `read()` for the
+  generator scan and beacon parse.
+- `tools/test_debloat.py` adds a failure-path fixture: a generated busname
+  unit that remains `active` after its stop must fail `mask.sh` with
+  `busnames=1/1`, not report a clean run.
+- The live check on the already cold-booted v50 TV passes **17/17**
+  (`dbusnames - live-down=3/3 beacon=3/0`). The `AGENTS.md` tool table and
+  `docs/TESTING.md` record the new count and meaning.
+
+## 2026-12-20 — v50: stop generated D-Bus activation units; fixes the masked `data-service` soundbar volume stall
+
+**Why:** with a Samsung soundbar on HDMI eARC each volume step took ~3 s and
+quick presses were dropped; TV speakers were fine and a cold boot helped until
+the boot mask step ran. The blocking path was independently confirmed from the
+TV binaries: `hdmicec-service`'s CEC volume handler calls
+`CCECManager::SendRemoconKPILog` -> `SendKPILogging` ->
+`KPILogFramework::CLogger::AddEventLogSync`; that function calls
+`g_dbus_connection_call_sync` with a literal **3000 ms** timeout and returns the
+success value even when the call fails. The call is to `org.tizen.tv.logger`,
+owned by the masked `data-service.service`.
+
+The first explanation ("no owner, so the bus waits") was incomplete. The hang
+goes through systemd-dbus1-generator's `/run/systemd/generator.late/*.busname`
+units. While such a unit is active/listening for a masked service, kdbus keeps
+the caller's message pending for the full method timeout. That was reproduced
+on `org.tizen.tv.logger` (4 s and 2 s client timeouts) and independently on
+`net.auad`; stopping the generated `.busname` unit removes the name from
+`busctl list` and calls fail immediately with `Destination ... not known`.
+Hand-written vendor `.busname` units (SWU/firmware) returned an error promptly
+and are not this path.
+
+**Fix (v50):** `MaskServices()` in `payload/Program.cs` scans
+`/run/systemd/generator.late/*.busname`, matches each unit's `Service=` against
+the live mask list, then — after the services are confirmed stopped — issues
+one batched `systemctl --no-block stop` for those activation units and polls
+`systemctl is-active` until none is active/activating/reloading/deactivating.
+Unreadable generated files or leftover active units count in `fail`, never as
+clean. The result beacon gains `busnames=<found>/<left>` (expected `3/0` here).
+`debloat/tools/mask.sh` mirrors the step and its offline fixtures cover a
+matched generated unit plus an unrelated non-masked one. The service stays
+masked: **29 units / 23 binaries / 73 apps are unchanged and KPI uploads stay
+off**.
+
+A reversible test also proved that unmasking `data-service` with a
+`PrivateNetwork=yes` drop-in gives it a network-isolated owner and makes the
+logger call return immediately; it is a viable fallback but not the chosen fix.
+The independent pass corrected the earlier report: the logger timeout constant
+is 3000 ms; the generated busname units (not merely a missing owner) are the
+hang mechanism; `63` library-loading processes in one snapshot are not proven
+to be 63 distinct programs; and the `data-service` RSS cost should not be read
+as PSS.
+
+Deployed 2026-12-20 14:53: `SIZE=48128`, md5
+`b2463b45872d64fecfe91cdd630a9a5e`, `PREV_IL=55a2714c`, `TOKEN_FILE=<BEACON_TOKEN>`,
+`COPY=ok`, `DEPLOY_DONE`; the restart rooted after 20 s and the mask thread
+beaconed `masks=29 stopped=29 killed=1 fail=0 missing=0 activating=1
+listed-activating=0 loop-check=ok newhome=set(1),loop-active busnames=3/0`.
+To exercise the new path, the three generated busname units were re-armed
+active/listening with both services still masked, then the payload was
+restarted: `busnames=3/0` again, all three units inactive/dead, no names in
+`busctl list`, and calls returned `Destination ... not known` in under 1 s.
+**Cold-boot acceptance PASSED 2026-12-20 19:14-19:15** after the user's power-cycle: the latest boot launched attempt 1 at t=28, high-alloc fast-exit t=39, attempt 2 `self-patch uid=0` t=44, `ROOTCHAN` t=44, and `masks=29 stopped=29 killed=3 fail=0 missing=0 activating=10 listed-activating=0 loop-check=ok newhome=set(0),loop-started busnames=3/0` at t=49, with `art=b2463b45`. Live after it: all three generated busname units inactive/dead, none of `org.tizen.tv.logger`, `org.tizen.tv.dataservice` or `net.auad` in `busctl list`, calls failed `Destination ... not known` in under 1 s, and `tv_health` 16/16.
+
+Also updated: `docs/state.json` / `AGENTS.md` (v50 and the live evidence),
+`docs/OPEN-ISSUES.md` item 9 (now fixed; item 10 `ghdaemon` stays open),
+`docs/LOGGUIDE.md` (the `busnames=` field), `debloat/AGENTS.md` discipline 15,
+and the two `data-service` rows in `debloat/registry.tsv`. Three binaries were
+copied read-only to the ignored `out/soundbar-review-20261220/` folder for
+analysis; the investigation paid for both live restarts and short
+`PrivateNetwork=yes` runs of `data-service` (the first only after the drop-in
+was installed; no uploads were possible) and restored the mask and policy files
+after each test.
+
+## 2026-11-17 — publish tooling: the private push guard no longer ships; the token selftest skips honestly in a copy
+
+Reviewing the DU7170 PR's export base (public rev `5cef160`) found the
+published snapshot failing three offline layers through no fault of the
+contributor — a sanitized copy of that base reproduces exactly `sanitize`,
+`push-guard` and `server-unit`:
+
+- **sanitize selftest vs itself**: copy mode rewrites every tracked file,
+  `tools/test_sanitize.py` included (only `--check` exempts `SELF_FILES`), so
+  the copy's fixtures carry placeholders where the raw tokens should be. That
+  fails thirteen checks: ten `token gone:` checks compare a placeholder against
+  an output that legitimately contains it, and three are self-contradictory —
+  two literally `X in out and X not in out` (`rotated-token literal redacted`,
+  `fw build redacted`) and `widened tok shapes redacted` contradicting the
+  `server.py` JSON check. They can never pass in a public copy. The selftest
+  now detects the redaction from the fixtures' own values (`TOKENS["tv_ip"]` /
+  `TOKENS["duid"]` start with `<`) and exits 77 — the documented layer skip —
+  with the reason printed. The full selftest still runs in the private tree.
+- **push guard in a public clone**: `test_push_guard.py` demanded an installed
+  `.git/hooks/pre-push`, which a fresh clone cannot have — the base's only
+  push-guard failure. The hook itself is private policy: the tracked hook on
+  `develop` is the allowlist naming the private GitLab (the older `5cef160`
+  copy is the denylist naming the *public* remote), so shipping it either leaks
+  the private remote name or, redacted, breaks the case pattern into a hook
+  that rejects every push. A new `NOT_SHIPPED` set now drops both the hook and
+  its test from copies, deliberately separate from `SKIP_DIRS` so `--check`
+  still scans a tree that contains them (a private file is not a safe file;
+  2026-11-18 review pass). `test_all` reports a documented SKIP only when both
+  are absent; if `tools/hooks/pre-push` is present without the test it fails,
+  because that is a private tree, not a public copy.
+- **server-unit fixtures vs the sanitizer**: `test_server_unit.py`'s token
+  fixtures embedded 8-hex tokens inside redaction-shape contexts —
+  `"tok": "<BEACON_TOKEN>"` in the malformed-rows fixture (the export base's only
+  server-unit failure; the copy's fixture carried a placeholder the parser
+  rightly refuses) and the real retired `<ROTATED_TOKEN>` throughout the revocation
+  block (two further failures on `develop`, where those checks postdate the
+  base). The valid token is now built by concatenation (`"0123" + "abcd"`) and
+  the revocation block uses a synthetic token (`0badc0de`), so every check
+  runs identically in the private tree and in copies.
+- **`test_sanitize.py`'s "skipped trees not copied" fixture** now locks the
+  new skips (tracked `tools/hooks/pre-push` + `tools/test_push_guard.py` must
+  not ship).
+
+No user-facing content changes: the sanitized export's `--check` is clean
+before and after, and `--check` on the private tree still reports the guard
+files because `NOT_SHIPPED` is copy-mode only. The change is tooling/test-side,
+but it does change what the snapshot ships (two private files fewer). The
+export rev built after this entry is the first one whose fresh-clone `test_all`
+passes: every runnable layer OK plus the two documented skips (`sanitize`,
+`push-guard`).
+
+## 2026-11-14 — ops: private GitLab backup for develop; push guard flips to allowlist
+
+Owner asked for the full private history to have a remote home (the 2026-11-13
+"pushed then deleted" incident was only survivable by luck). Created the
+private GitLab backup (host and path deliberately NOT recorded here — the
+changelog is what the public snapshots are built from; the allowlist in
+`tools/hooks/pre-push` and `.git/config` name it) via GitLab push-to-create
+(the SSH key was already registered; push-to-create projects default to
+Private) and pushed `develop` there — a real remote copy of the private
+lineage, while the public GitHub `main` keeps receiving sanitized snapshots
+only.
+
+The pre-push guard flipped from denylist to **allowlist** as part of this: it
+now refuses EVERY remote except the backup URL (a denylist cannot catch a repo
+that does not exist yet, and a same-name repo on another host would pass). The
+scp-style URL needed a leading glob — `host:path` does not match a
+host-anchored pattern (found in the first push attempt).
+`tools/test_push_guard.py` asserts the GitHub URLs, a different GitLab repo
+and foreign remotes are refused, and all three URL spellings of the backup are
+allowed. Privacy verified: unauthenticated access to the GitLab project lands
+on the sign-in wall (302 → 403). Refusal verified live: the revoked `<ROTATED_TOKEN>`
+beacon probe stayed out of `beacons.log` while the live-token probe was
+admitted, on the server the review restarted (port-80 owner pysrv, started
+00:14, post-`fc260e1`). Installed `.git/hooks/pre-push` and the tracked copy
+updated together; 18/18 layers green.
+
+## 2026-11-14 — review: 2026-11-13 security pass (sanitizer, push guard, rotation)
+
+Review of the six commits after the v49.2 acceptance (`72533c2..75cf188`).
+
+**Verified good.** The public snapshot `5cef160` (origin/main, 139 files,
+2.3 MB) carries no private literal: no LAN IP, no operator name/path, none of
+the four retired tokens, no live token, no `<FW_BUILD>` fw build, no logs/dumps.
+`sanitize_for_public.py --check` passes on the extracted tree. The push guard is
+tracked `100755`, installed byte-identical in `.git/hooks`, refuses the public
+remote and allows others; the sanitizer's tracked-only copy mode correctly
+ships `server/payload.dll` while refusing a non-worktree; `test_sanitize` /
+`test_push_guard` are registered and all 18 layers pass. The rotation itself
+worked: the TV's new token is accepted end-to-end and the old one is gone from
+every tracked file.
+
+**P1 — rotation did not revoke.** `BEACON_TOKENS_USED` deliberately keeps every
+token that ever admitted a beacon, so the leaked `<ROTATED_TOKEN>` (and 16 other
+historical tokens) stayed valid after the rotation. Proven live: a forged
+`DSHROOT tok=<ROTATED_TOKEN> …` sent from the PC was admitted to `TV_PEERS` and
+appended to `beacons.log`, while an unknown token was refused - so anyone who
+kept the token from the public window could still forge beacons and claim the
+shell slot. The changelog's "nothing with it has been accepted since" only
+observed TV-originated beacons.
+
+**Fix.** `server/server.py` gains `BEACON_TOKENS_REVOKED`, read from
+`logs/beacon-tokens.revoked` (one 8-hex token per line, `#` comments,
+git-ignored), and `_beacon_token_status()`: revocation wins over both
+`BEACON_TOKENS` and `USED`. The 16 retired tokens were written there and the
+server restarted; a forged old-token beacon is now refused (`revoked beacon
+token <ROTATED_TOKEN>`), the live token is still accepted, an unknown one is refused.
+`test_server_unit.py` locks the new precedence and the file parser;
+`docs/SERVER-HOSTING.md` documents the rotation step ("append the retired token
+to `logs/beacon-tokens.revoked`"). Policy unchanged: at rotation time add the
+token being retired to that file - never the live one.
+
+**Residuals (P3, left as noted, no behaviour bug):** the push guard is a manual
+`.git/hooks` install (a fresh clone has it only after copying `tools/hooks/`;
+`test_push_guard` fails until then); its `git ls-files` check runs without
+`cwd`, so it can fail if the layer is invoked from outside the repo root; the
+home-path SUBS token is computed from the running user, so `--check` is
+machine-relative for that one shape.
+
+## 2026-11-13 — security: audit residuals closed; rotated token proven live
+
+Follow-up to the rotation entry. All five round-2 audit findings addressed:
+
+- **P2 (`{"tok": "<hex>"}` JSON shape)**: server.py's own beacon-token
+  serialization form was uncovered by TOKEN_RES (protected only by the
+  `server/logs` path rule). TOKEN_RES[3] catches `"tok"\s*:\s*"<8hex>"`; the
+  two JSON regexes share a `_json_repl` replacement and `_VALUE_GROUP` names
+  where the value lives.
+- **P3 (prose shapes)**: `tok=` and `TOKEN_FILE=` regexes widened
+  (`(?i)`, `\s*[=:]\s*`), so `TOK=…`, `tok : …`, `TOKEN_FILE = …` are caught.
+- **P3 (bare-hex prose)**: a blanket bare-hex regex would eat artifact md5
+  truncations, so instead a rotated-token literal denylist went into SUBS
+  (<ROTATED_TOKEN> / <ROTATED_TOKEN> / <ROTATED_TOKEN> / <ROTATED_TOKEN> → `<ROTATED_TOKEN>`). Policy:
+  add the token being retired here AT ROTATION TIME, never the live one; do
+  not record live tokens in prose at all.
+- **P3 (fw build suffix)**: `<FW_BUILD>` → `<FW_BUILD>` in SUBS; the real
+  build digits inside the masked model family no longer ship
+  (browser_payload.js constants comment).
+- **P3 (SKIP_SUFFIX dead code)**: deleted, with a comment explaining why
+  (tracked-only copy supersedes it; the tracked payload.dll must ship).
+- **P3 (guard untested)**: new `tools/test_push_guard.py` layer (registered
+  in test_all.py as `push-guard`, now 18 layers) — executes the hook with sh
+  for refuse/allow URLs, byte-compares `.git/hooks/pre-push` against the
+  tracked copy, checks the git index records 100755 (Windows has no exec
+  bit; the index is what a POSIX clone sees). `test_sanitize.py` gained the
+  non-worktree refusal test (exit 2).
+
+Published as `47be65e..5cef160` (sanitizer self-check OK; rotated tokens and
+fw build verified absent from the pushed tree).
+
+**Rotated-token acceptance proven live**: PC server restarted under a fresh
+`pysrv.exe` copy (WindowsApps `python.exe` is firewall-blocked; the rename
+sits beside the real pythoncore-3.14-64 interpreter), token set loaded
+(17 entries), payload processes killed (21542/23812/23813), AUL relaunched
+and rooted, and `beacons.log` shows `tok=<new>` accepted end-to-end:
+`direct-patch uid=0`, `SUCCESS-R00T`, `ROOTCHAN`, `apps n=73 … fail=0`,
+`masks=29 … loop-check=ok`. The old token's last accepted beacon is
+20:37:14; nothing with it has been accepted since.
+
+
 ## 2026-11-13 — security: live beacon token was public; rotated; sanitizer closes the prose form
 
 Security audit (sub-agent, after the release) found the **live** v49.2 beacon
@@ -3797,4 +4106,3 @@ Docs: new trap 17 in `AGENTS.md` §8 and a "do not use ping" note in
 `docs/USAGE.md` → Talking to the TV, both recording the 198.51.100.1
 signature (0% loss + exit 0 while off-LAN) and the honest alternatives
 (TCP probes, fresh `DSHROOT` beacons, `arp -a` having no TV entry).
-

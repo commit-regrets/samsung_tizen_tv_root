@@ -363,7 +363,13 @@ def main() -> int:
     check("server renders, stores and gates on the beacon token",
           "TOKEN=@BEACON_TOKEN@$" in server and "BEACON_TOKENS" in server
           and "secrets.token_hex(4)" in server
-          and "unknown beacon " in server and "NOT admitted" in server)
+          and "_beacon_token_status(tok)" in server and "NOT admitted" in server)
+    # 2026-11-14 review: a rotation must REVOKE, not just age out.  Lock the
+    # denylist file, the status helper and its precedence over the used set.
+    check("server revokes retired beacon tokens (rotation revokes)",
+          "BEACON_TOKENS_REVOKED" in server
+          and "beacon-tokens.revoked" in server
+          and 'return "revoked"' in server)
     check("uninstall removes the beacon token file",
           '"$S/rootchan.token"' in uninstall)
     # --- v46 artifact md5 beacon (stale-process proof) ----------------------
@@ -428,6 +434,20 @@ def main() -> int:
           "UEB refuses to execute unsigned files in /tmp")
     check("auto_root can pass recover.sh its PC URL",
           "--script-args" in auto_root and "-s -- " in auto_root)
+
+    # --- v50: generated busname units for masked services ------------------
+    mask_sh = (ROOT / "debloat" / "tools" / "mask.sh").read_text(encoding="utf-8")
+    check("v50 payload scans generator.late for masked-service busname units",
+          'GeneratorLateDir = "/run/systemd/generator.late"' in prog
+          and "GeneratedBusNamesFor" in prog and "*.busname" in prog)
+    check("v50 payload stops and verifies generated busname units and beacons",
+          'systemctl --no-block stop " + busList' in prog
+          and 'systemctl is-active " + busList' in prog
+          and '" busnames="' in prog)
+    check("v50 mask.sh stops generated busname units too",
+          "/run/systemd/generator.late/*.busname" in mask_sh
+          and 'systemctl stop "$_bm_unit"' in mask_sh
+          and "dbus-busnames:" in mask_sh)
 
     print()
     if FAILS:

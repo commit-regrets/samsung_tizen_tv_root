@@ -77,12 +77,15 @@ firewall rule; the TV only ever talks to port 80 and to `31337` on its own side.
   pairing token matches the page's `POST /pair` announcement (v40), or a
   `DSHROOT` beacon whose `tok=` matches the deploy-rendered `rootchan.token`
   (v41). Unknown tokens are refused outright; token-less beacons are logged but
-  never admitted.
+  never admitted. A token listed in `logs/beacon-tokens.revoked` is refused even
+  when the used set still carries it, so a rotation actually revokes (added
+  2026-11-14: the 2026-11-13 rotation had left the leaked token acceptable).
 - **`/deploy.sh` is rendered per request** (`H=` from the IPv4 `Host` header,
   `WANT=`/`SIZE_WANT=` from the md5/size of `payload.dll`, `TOKEN=` fresh per
   render — a token that has admitted a beacon plus the last two renders stay
   valid, and that set is persisted in `logs/beacon-tokens.json`, so neither a
-  stray GET nor a **server restart** can orphan the running payload); a
+  stray GET nor a **server restart** can orphan the running payload; append the
+  retired token to `logs/beacon-tokens.revoked` at rotation time); a
   non-IPv4 `Host` gets 409, and a static file server's unrendered copy is
   refused by the script itself (`NEED_RENDER`).
 - **`PGDB` queue is capped** at 8 (oldest closed) and `/save` refuses a

@@ -643,6 +643,50 @@ def main() -> int:
           and len(tmpf7.calls("systemd-run")) == 1,
           f"{len(tmpf7.calls('systemd-run'))} systemd-run call(s)")
 
+    # v50: the generated dbus1 .busname unit for a masked service must be
+    # stopped too.  Leaving it listening makes kdbus hold callers for the whole
+    # method timeout (the 2026-12-20 soundbar volume stall).
+    tmpf16 = Fixture(DEB / "tools" / "mask.sh")
+    tmpf16.add_units(["data-service.service"])
+    ul16 = tmpf16.write_list("units.txt", ["data-service.service"])
+    genlate = tmpf16.root / "run/systemd/generator.late"
+    genlate.mkdir(parents=True, exist_ok=True)
+    (genlate / "org.tizen.tv.logger.busname").write_text(
+        "[BusName]\nName=org.tizen.tv.logger\n"
+        "Service=data-service.service\nAllowWorld=talk\n", encoding="utf-8")
+    (genlate / "unrelated.busname").write_text(
+        "[BusName]\nName=unrelated\nService=not-masked.service\n",
+        encoding="utf-8")
+    r = tmpf16.run([ul16], {"MASK": "1"})
+    check("mask: generated busname for a masked service is stopped",
+          r.returncode == 0
+          and any("systemctl stop org.tizen.tv.logger.busname"
+                  in c for c in tmpf16.calls("systemctl stop")),
+          r.stdout[-300:])
+    check("mask: unrelated generated busname is not stopped",
+          not any("unrelated.busname" in c for c in tmpf16.calls("systemctl stop")))
+    check("mask: summary reports busnames=1/0",
+          "busnames=1/0" in r.stdout, r.stdout[-240:])
+
+    # A generated busname unit that survives its stop must fail the run: this
+    # is the exact v50 regression that caused the 3 s synchronous stalls (the
+    # old mask.sh stopped only the service and reported a clean pass).
+    tmpf17 = Fixture(DEB / "tools" / "mask.sh")
+    tmpf17.add_units(["data-service.service"])
+    ul17 = tmpf17.write_list("units.txt", ["data-service.service"])
+    genlate17 = tmpf17.root / "run/systemd/generator.late"
+    genlate17.mkdir(parents=True, exist_ok=True)
+    (genlate17 / "org.tizen.tv.logger.busname").write_text(
+        "[BusName]\nName=org.tizen.tv.logger\n"
+        "Service=data-service.service\nAllowWorld=talk\n", encoding="utf-8")
+    Path(str(tmpf17.flags) + ".still_active").write_text(
+        "org.tizen.tv.logger.busname\n", encoding="utf-8")
+    r = tmpf17.run([ul17], {"MASK": "1"})
+    check("mask: a generated busname still active after its stop fails the run",
+          r.returncode != 0 and "busnames=1/1" in r.stdout
+          and "org.tizen.tv.logger.busname is still active" in r.stdout,
+          r.stdout[-320:])
+
     # a stop that exits 0 but leaves the unit active must fail the run: the
     # mask is in place, but the service is still up (2026-11-01 review)
     tmpf12 = Fixture(DEB / "tools" / "mask.sh")

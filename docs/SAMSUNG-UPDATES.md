@@ -125,7 +125,7 @@ export APPLY=1; cat /tmp/a.sh | sh -s /tmp/restore.txt   # real run
 `/tmp/a.sh` is `debloat/tools/apply.sh` (fetched or pushed; the list must be a
 file argument, UEP blocks `sh /tmp/...`). A real run prints
 `disabled=3 failed=0 of 3` and `sentinel: pisa-service`, and writes
-`/opt/usr/data/debloat-undo-<ts>.sh`. Then re-run `tv_health` (expect 16/16).
+`/opt/usr/data/debloat-undo-<ts>.sh`. Then re-run `tv_health` (expect 17/17).
 
 ## Hard stop if it recurs
 

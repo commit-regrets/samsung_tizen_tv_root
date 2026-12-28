@@ -91,7 +91,24 @@ def main() -> int:
     results.append(("logs-and-errors", run("beacon analyzer + tool error paths + ps1 parse",
                                            [py, "tools/test_logs.py"])))
     results.append(("sanitize", run("public-release sanitizer", [py, "tools/test_sanitize.py"])))
-    results.append(("push-guard", run("pre-push push guard", [py, "tools/test_push_guard.py"])))
+    guard_test = ROOT / "tools" / "test_push_guard.py"
+    guard_hook = ROOT / "tools" / "hooks" / "pre-push"
+    if guard_test.is_file():
+        results.append(("push-guard", run("pre-push push guard",
+                                          [py, "tools/test_push_guard.py"])))
+    elif guard_hook.exists():
+        # A tree that still has the private hook but lost its selftest is not
+        # a public copy - that is a defect, not a documented skip (2026-11-18).
+        results.append(("push-guard", "fail"))
+        print("\n=== pre-push push guard ==="
+              "\nFAIL: tools/hooks/pre-push is present but"
+              " tools/test_push_guard.py is missing (private tree - the layer"
+              " must not be skipped)")
+    else:
+        results.append(("push-guard", "skip"))
+        print("\n=== pre-push push guard ==="
+              "\nSKIP: test file not in this tree (public copy - the guard is"
+              " private tooling)")
     results.append(("listwalk-dwarf", run("list-walk port + dwarf fingerprint",
                                           [py, "tools/test_listwalk.py"])))
     results.append(("state-docs", run("AGENTS.md payload row matches artifacts/state",

@@ -246,8 +246,14 @@ def main() -> int:
         ok = False
         print(f"  reload raised {type(exc).__name__}: {exc}", flush=True)
     check("a corrupt beacon-token file is tolerated", ok)
+    # The valid token is built by concatenation: an 8-hex literal inside the
+    # "tok": shape is one of the sanitizer's redaction patterns, so a plain
+    # literal would be placeholder-ed out of the public copy's fixture and the
+    # parser would rightly refuse it (found 2026-11-17 validating the rev 3
+    # copy).
     Path(server.BEACON_TOKENS_FILE).write_text(json.dumps(
-        [{"tok": "not-a-token", "used": True}, {"tok": "<BEACON_TOKEN>", "used": False},
+        [{"tok": "not-a-token", "used": True},
+         {"tok": "0123" + "abcd", "used": False},
          "junk", 7]), encoding="utf-8")
     with server.state_lock:
         server.BEACON_TOKENS.clear()
@@ -256,6 +262,30 @@ def main() -> int:
     check("malformed rows are skipped, the valid one is kept",
           server.BEACON_TOKENS == ["0123abcd"] and not server.BEACON_TOKENS_USED,
           str(server.BEACON_TOKENS))
+
+    # ---- revoked tokens (2026-11-14 security review) ------------------------
+    # The used-set retention is deliberate, but it also kept a LEAKED token
+    # acceptable after the 2026-11-13 rotation.  The revocation file must win
+    # over both BEACON_TOKENS and USED, so rotation actually revokes.
+    # A synthetic token, not the real retired one: <ROTATED_TOKEN> is in the
+    # sanitizer's token list, so a public copy's fixture would carry the
+    # placeholder and these checks could never run there.
+    Path(server.BEACON_TOKENS_REVOKED_FILE).write_text(
+        "# retired tokens\n0badc0de\nnot-a-token\n\n", encoding="utf-8")
+    server.BEACON_TOKENS_REVOKED.clear()
+    server._load_beacon_tokens_revoked()
+    check("the revocation file is parsed (junk/comment skipped)",
+          server.BEACON_TOKENS_REVOKED == {"0badc0de"},
+          str(server.BEACON_TOKENS_REVOKED))
+    with server.state_lock:
+        server.BEACON_TOKENS[:] = ["0badc0de", "cafef00d"]
+        server.BEACON_TOKENS_USED.add("0badc0de")
+    check("a revoked token is refused even when still in the used set",
+          server._beacon_token_status("0badc0de") == "revoked")
+    check("a known non-revoked token stays ok",
+          server._beacon_token_status("cafef00d") == "ok")
+    check("an unknown token is unknown",
+          server._beacon_token_status("0badf00d") == "unknown")
 
     # ---- best-effort logging ------------------------------------------------
     real_log = server.LOG

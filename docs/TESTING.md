@@ -6,6 +6,12 @@ sanitizer selftest, the list-walk/DWARF fingerprint gate, the AGENTS.md
 state-row drift check and the whole-tree hygiene layer); `--tv` adds the
 live-stub layer.
 
+In a sanitized copy two layers are reported as **SKIP**, not PASS: the
+public-release sanitizer selftest (the copy's fixtures are placeholders, so its
+token checks cannot run) and the pre-push push-guard selftest (the private
+guard is not shipped - `NOT_SHIPPED`). Both run in full only in the private
+tree; see [PUBLISHING.md](PUBLISHING.md).
+
 ```sh
 python tools/test_all.py            # offline: no TV, no root, no page
 python tools/test_all.py --tv       # + live stub protocol (needs a fresh page load)
@@ -259,7 +265,7 @@ real ash (`wsl -e sh`, or a Linux host) before trusting a green Git Bash run.
 ## 4d. Post-boot health — `tools/tv_health.py` (+ `tools/test_tv_health.py`)
 
 ```sh
-python tools/tv_health.py --tv <tv-ip>          # 12 checks, exit 1 on any FAIL
+python tools/tv_health.py --tv <tv-ip>          # 17 checks, exit 1 on any FAIL
 python tools/tv_health.py --tv <tv-ip> --json   # for machines
 ```
 
@@ -284,6 +290,11 @@ command per fact, then a pure comparison:
 - **loops** — the newest mask beacon says `listed-activating=0`, `loop-check=ok`,
   `fail=0`, `missing=0`; a global `activating=1` is normal on an idle boot (a
   transient unit starting) and is reported as context, not a failure;
+- **dbusnames** — every generated `/run/systemd/generator.late/*.busname`
+  whose `Service=` is in the mask list is `inactive`/`failed` on the live TV,
+  and the newest mask beacon's `busnames=<found>/<left>` matches that live
+  count with `left=0`. This is the v50 regression guard for the 3 s
+  `hdmicec-service` volume stall; a missing/unreadable field fails, not skips;
 - **sentinels** — both vendor sentinels present;
 - **smarthome** — `org.tizen.easysetup-daemon.service` active;
 - **beacon** — the newest launch line in `beacons.log` carries `tok=` and
@@ -297,7 +308,7 @@ a new check without a fixture is visible as an untested PASS. The layer is
 
 The **live** run is a separate `--tv` layer so the ordinary suite stays
 offline: `python tools/test_all.py --tv --tv-ip <ip>` runs the browser-stub
-protocol test and then `tv-health-live` (`tools/tv_health.py`, the 12 checks
+protocol test and then `tv-health-live` (`tools/tv_health.py`, the 17 checks
 against the real TV). The address falls back to `TV_IP` / `ROOT_TV` when
 `--tv-ip` is omitted; without either, the layer SKIPs with a message.
 `root.ps1 -Force` runs the same health check after its deploy and reports a

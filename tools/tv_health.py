@@ -30,6 +30,9 @@ Checks (each maps to a registry/document claim):
   loops       the newest mask beacon says listed-activating=0, loop-check=ok,
               fail=0, missing=0 (a global `activating=1` is normal on an idle
               boot - a transient unit starting - and is shown as context)
+  dbusnames   every generated `/run/systemd/generator.late/*.busname` whose
+              Service= is a masked unit is inactive/failed on the TV, and the
+              newest mask beacon reports busnames=<live count>/0
   sentinels   canalysis-daemon + pisa-service sentinels present
   smarthome   org.tizen.easysetup-daemon.service is active
   autoupdate  both buxton autoupdate keys read back Int32: 0
@@ -212,7 +215,50 @@ def read(tv: str, *, run=None, timeout: float = 20.0, log: Path | None = None) -
         mask[field] = int(mm.group(1)) if mm else None
     ml = re.search(r"loop-check=(\w+)", mask_txt)
     mask["loop_check"] = ml.group(1) if ml else None
+    # v50: the mask beacon also reports how many generated dbus1 activation
+    # units it found/left active.  Older payloads have no field: None is kept
+    # so evaluate() can distinguish "not reported" from a clean 0.
+    mb = re.search(r"busnames=(\d+)/(\d+)", mask_txt)
+    if mb:
+        mask["busnames_found"] = int(mb.group(1))
+        mask["busnames_left"] = int(mb.group(2))
+        mask["busnames_raw"] = mb.group(0).split("=", 1)[1]
+    else:
+        mb = re.search(r"busnames=(\w+)", mask_txt)
+        mask["busnames_found"] = None
+        mask["busnames_left"] = None
+        mask["busnames_raw"] = mb.group(1) if mb else None
     r["mask"] = mask
+
+    # Ask the live TV which generated activation units belong to the current
+    # mask list and what systemd says their state is.  This is deliberately
+    # independent of the payload's own busnames= number: a payload that lies
+    # or parses the generator directory wrongly must not make the health check
+    # green.  __BN_DONE__ distinguishes "no matching units" from a shell error.
+    bus_out = run(
+        "m=$(grep -v '^#' /opt/usr/data/debloat-masks.txt 2>/dev/null | tr -d '\\015'); "
+        "for bf in /run/systemd/generator.late/*.busname; do "
+        "[ -f \"$bf\" ] || continue; "
+        "s=$(sed -n 's/^Service=//p' \"$bf\" | tr -d '\\015' | head -n 1); "
+        "[ -n \"$s\" ] || continue; "
+        "printf '%s\\n' \"$m\" | grep -qxF \"$s\" || continue; "
+        "b=${bf##*/}; "
+        "st=$(systemctl is-active \"$b\" 2>/dev/null); "
+        "[ -n \"$st\" ] || st=unreadable; "
+        "printf '%s %s\\n' \"$b\" \"$st\"; "
+        "done; echo __BN_DONE__")
+    if "__BN_DONE__" in bus_out:
+        bn = {}
+        for line in bus_out.splitlines():
+            line = line.strip()
+            if not line or line == "__BN_DONE__":
+                continue
+            parts = line.split(None, 1)
+            if parts and parts[0].endswith(".busname"):
+                bn[parts[0]] = parts[1].strip() if len(parts) > 1 else "unreadable"
+        r["busnames"] = bn
+    else:
+        r["busnames"] = None
     return r
 
 
@@ -273,6 +319,17 @@ def evaluate(r: dict, reg: dict, units: int, payload_md5: str) -> list[dict]:
        f"listed-activating={m.get('listed_activating')} "
        f"loop-check={m.get('loop_check')} fail={m.get('fail')} "
        f"missing={m.get('missing')} (global activating={r.get('activating')})")
+    bn = r.get("busnames")
+    bad_bn = sorted(n for n, s in (bn or {}).items()
+                    if s not in ("inactive", "failed"))
+    ck("dbusnames",
+       bn is not None and not bad_bn
+       and m.get("busnames_found") == len(bn)
+       and m.get("busnames_left") == 0
+       and m.get("busnames_raw") is not None,
+       f"live-down={len(bn or {}) - len(bad_bn)}/{len(bn or {})}"
+       + (f" still-active={bad_bn}" if bad_bn else "")
+       + f" beacon={m.get('busnames_raw') or 'missing'}")
     ck("sentinels", r.get("sentinels") == 2, f"present={r.get('sentinels')}/2")
     ck("smarthome", r.get("easysetup") == "active", f"easysetup={r.get('easysetup') or 'unreadable'}")
     au = r.get("autoupdate") or {}

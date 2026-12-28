@@ -202,6 +202,24 @@ All TV reads/writes go through that channel (PC-side helpers:
   after re-enabling pisa and deleting its sentinel, the next payload start
   beaconed `apps n=73 missing=1 disabled=1 absent=0 fail=0 sentinels=1/2
   stopped=3` and the row/sentinel/units were restored.
+- **FIXED in payload v50 — masked `data-service` vs synchronous KPI logging
+  (2026-12-20).** `data-service.service` stays masked and owns
+  `BusName=org.tizen.tv.logger`. Its client `/usr/lib/libCLogger.so` calls that
+  name synchronously with a 3000 ms timeout (confirmed in the disassembly);
+  with only the service masked, systemd-dbus1's generated
+  `/run/systemd/generator.late/org.tizen.tv.logger.busname` (and
+  `org.tizen.tv.dataservice.busname`, plus `net.auad.busname`) still advertises
+  the name as activatable. kdbus then holds a caller for the full timeout —
+  with a soundbar on eARC, `hdmicec-service` froze ~3 s per volume step and
+  dropped queued repeats. **v50 stops the generated `.busname` units for every
+  masked service** after stopping the services and verifies none remains
+  active; the beacon suffix is `busnames=<found>/<left>` (`3/0` on this TV).
+  The lists and the 29/23 counts are unchanged, KPI uploads stay off, and both
+  services remain masked. Evidence and the tested alternatives are in
+  `docs/OPEN-ISSUES.md` item 9 and `CHANGELOG.md` 2026-12-20. **Also open:**
+  `com.samsung.tv.ghdaemon.service` has restart-looped since batch 5
+  (`NRestarts` grows by one every ~2.25 s) because no unit was masked for the
+  disabled app — item 10, discipline 14(a).
 
 ## Discipline (each item earned somewhere)
 
@@ -314,6 +332,25 @@ All TV reads/writes go through that channel (PC-side helpers:
    screen, not on the Home screen. A transient unit's dbus access works
    (measured rc=0), and the loop is what keeps the flag clear once Home
    hides.
+15. **A masked `Type=dbus` unit can leave a generated `.busname` unit
+   advertising its name; kdbus then holds synchronous callers for the whole
+   timeout** (2026-12-20, the soundbar volume lag). The q3deps gate reads only
+   systemd `Requires=`, so it did not see that `data-service.service` owns
+   `BusName=org.tizen.tv.logger` and that `/usr/lib/libCLogger.so` calls that
+   name synchronously with a 3000 ms timeout. `hdmicec-service` froze for 3 s
+   per soundbar volume step and dropped repeats. The defect is not "a missing
+   owner always times out": the generated busname units
+   `/run/systemd/generator.late/<name>.busname` (made from
+   `/usr/share/dbus-1/system-services/<name>.service`) remained listening while
+   their `Service=` was masked. **Fix: after masking services, stop every
+   generated `.busname` unit whose `Service=` is in the mask list** and verify
+   it is inactive. v50's payload and `tools/mask.sh` both do this; calls then
+   fail immediately with `Destination ... not known`, telemetry stays off, and
+   the unit stays masked. Before adding a unit to
+   `lists/services-units.txt`, read its `BusName=` and any matching generated
+   activation file; a tested alternative is to unmask it, optionally with
+   `PrivateNetwork=yes` if it must answer the bus without uploading. Stopping
+   the activation unit is the lighter fix and needs no service owner.
 
 ## Model data
 

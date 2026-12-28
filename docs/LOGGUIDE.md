@@ -114,7 +114,7 @@ in-process retry cannot help — only a fresh process re-rolls. Next step: a mai
 power-cycle. This is the 2026-11-01 deploy-restart shape (`AGENTS.md` trap 18);
 the in-payload fix is designed in `docs/V45-BLIND-WALK.md`.
 
-### Service masks (v42, debloat)
+### Service masks (v42, debloat; v50 activation-unit stop)
 
 The payload re-applies `/opt/usr/data/debloat-masks.txt` on its own thread after
 it roots, so these lines appear on every boot where the policy file exists.
@@ -124,14 +124,23 @@ Codes: `MASK-BEGIN`, `MASK-OK`, `MASK-FAIL`, `MASK-SKIP`, `MASK-UNVERIFIED`,
 | Line | Meaning | Action |
 |---|---|---|
 | `masks begin n=<n>` | the step started with n policy entries | expect the result within ~25 s; no result line at all means the thread died — look for `masks exception` |
-| `masks=<m> stopped=<k> killed=<j> fail=0 missing=0 activating=<g> listed-activating=0 loop-check=ok newhome=…` | applied and verified: m masks written, k units confirmed down, j stragglers killed | nothing to do. `activating=<g>` is context only (unrelated units on an idle boot); `newhome=set(0)` is expected on Samsung Home; `loop-started` after a reboot is normal (the transient unit dies with it) |
-| `masks=… fail=<f>` | f listed units were still up after the stop window, plus reload/kill errors | `fail` is the number that must be 0. A `.socket`/`.path` unit has no process, so only its stop job can take it down; re-run `debloat/tools/mask.sh` for a human-paced retry |
+| `masks=<m> stopped=<k> killed=<j> fail=0 missing=0 activating=<g> listed-activating=0 loop-check=ok newhome=… busnames=<n>/<left>` | applied and verified: m masks written, k units confirmed down, j stragglers killed; v50 also stopped n generated `/run/systemd/generator.late/*.busname` units for masked services and left `<left>` active | nothing to do when `<left>` is 0 (`3/0` on the QNX1D set). `activating=<g>` is context only (unrelated units on an idle boot); `newhome=set(0)` is expected on Samsung Home; `loop-started` after a reboot is normal (the transient unit dies with it). A nonzero `<left>` is already counted in `fail` |
+| `masks=… fail=<f>` | f listed units were still up after the stop window, plus reload/kill errors, unreadable generated busname metadata, or generated busname units still active after their stop window | `fail` is the number that must be 0. A `.socket`/`.path` unit has no process, so only its stop job can take it down; re-run `debloat/tools/mask.sh` for a human-paced retry. `busnames=unreadable`/`unverified` means the generator directory or `systemctl is-active` answer was incomplete, not a clean zero |
 | `masks=… missing=<n>` | n listed names have no unit file | a vendor rename in an OTA — drop the name from `debloat/lists/services-units.txt` or re-map it; the payload intentionally skips instead of failing |
 | `masks skip (no /opt/usr/data/debloat-masks.txt)` | no policy file: the step is skipped | this is the documented revert (`uninstall.sh` deletes the file); masks are session-only until `deploy.sh` re-installs it |
 | `masks skip uid=<n>` | the step ran before uid 0 | a code-path error — it is only called on the success branch; report it |
 | `masks counters unverified (list-units failed)` | the confirmation dump failed, so `stopped`/`fail` in the next line are not measurements | masks are still written; read the state by hand: `systemctl list-units --all --no-legend --plain \| grep <unit>` |
 | `masks exception <Type>` | the mask thread threw | masks may be partially written; the channel and the rest of the boot are unaffected (own thread). Read the type, then re-run `mask.sh` |
 | `masks deadline after <i>/<n> stops` | v42.0 only: the per-unit blocking stop loop ran out of budget | fixed in v42.1 (one batched `--no-block` stop + dump poll); an old log showing this predates the fix |
+
+v50's `busnames=` suffix closes the 2026-12-20 soundbar-volume defect: a
+generated busname unit for a masked `Type=dbus` service kept its name
+activatable, so kdbus held a synchronous caller for its full timeout
+(`hdmicec-service` -> `org.tizen.tv.logger` -> `data-service.service`, 3000 ms).
+The payload now stops those generated activation units after stopping the
+services, and counts unreadable metadata or any still active as `fail`. The
+service masks and the 29/23 counts do not change. Older v42-v49 beacons have no
+`busnames=` field; their absence is not a failure.
 
 ### v49 app-repair lines (`apps …`)
 

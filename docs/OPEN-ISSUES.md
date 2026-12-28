@@ -75,6 +75,14 @@ counters): see item 2.
   sentinels at every boot (`apps n=…` beacon). See `CHANGELOG.md` 2026-11-13.
 - **Docs freshness** — this file was refreshed 2026-11-05; `HANDOFF.md` still
   has a 2026-11-01 header (its body is current).
+- **FIXED in v50 — masked `data-service` stalled soundbar volume (2026-12-20)** —
+  the generated systemd-dbus1 `.busname` units kept `org.tizen.tv.logger`
+  activatable while `data-service.service` was masked, so kdbus held the
+  synchronous KPI call for its 3000 ms timeout. v50 stops the generated
+  activation units for every masked service (`busnames=3/0`); the service
+  remains masked and the 29/23 counts stand (item 9). The same pass found
+  `com.samsung.tv.ghdaemon.service` restart-looping since batch 5 (item 10,
+  still open).
 
 **Closed history — v44–v46 deploys (kept for reference):**
 
@@ -319,6 +327,76 @@ a visible test diff).
    3-exit cap cannot be disarmed. Cold boot passed 2026-11-04 22:11:
    `masks=29 stopped=29 killed=4 fail=0 missing=0 listed-activating=0
    loop-check=ok`, `tv_health` 16/16, zero `counter-write-failed` lines.
+9. **FIXED (2026-12-20, payload v50) — the masked `data-service.service`
+   stalled synchronous KPI log calls for 3 s; soundbar volume was the visible
+   symptom.** The service stays masked and the 29/23 counts are unchanged.
+   **Mechanism, independently confirmed.** `hdmicec-service` handles the CEC
+   volume step and then calls `KPILogFramework::CLogger::AddEventLogSync`
+   through its `SendRemoconKPILog` -> `SendKPILogging` path. The library's
+   disassembly shows `g_dbus_connection_call_sync` with a 3000 ms timeout
+   (at `0x46b23686`); its error path logs `Call[g_dbus_connection_call_sync]
+   failed!` and returns success. The destination is `org.tizen.tv.logger`,
+   owned by `data-service.service`. The name remained activatable because the
+   generated systemd-dbus1 units (`/run/systemd/generator.late/
+   org.tizen.tv.logger.busname` and `org.tizen.tv.dataservice.busname`, plus
+   `net.auad.busname`) stayed active while their services were masked. kdbus
+   held a call to the name for the caller's full timeout. A 4 s and a 2 s call
+   to `org.tizen.tv.logger`, and a 1 s call to `net.auad`, each timed out;
+   stopping the generated `.busname` unit removed the name and the same call
+   failed immediately with `Destination ... not known`. Hand-written vendor
+   `.busname` units returned an error promptly and are not this hang path.
+   **Fix.** v50's `MaskServices()` scans `/run/systemd/generator.late/*.busname`,
+   selects units whose `Service=` is in the mask list, stops them with one
+   batched `systemctl --no-block stop` after the service stop window, and polls
+   `systemctl is-active` until none is active/activating/reloading/deactivating.
+   Unreadable generated files or leftovers count in `fail`. The result beacon
+   suffix is `busnames=<found>/<left>`, expected `3/0` here.
+   `debloat/tools/mask.sh` performs the same stop on the human/mask.sh path.
+   **Evidence.** On 2026-12-20 the v50 deploy (`b2463b45`, 48,128 B) rooted
+   after 20 s and beaconed `masks=29 stopped=29 killed=1 fail=0 missing=0
+   activating=1 listed-activating=0 loop-check=ok newhome=set(1),loop-active
+   busnames=3/0`. The three generated units were then re-armed active/listening
+   (both services still masked) and the payload was restarted; it again
+   beaconed `busnames=3/0`, left all three units inactive/dead, removed all
+   three names from `busctl list`, and calls returned `Destination ... not
+   known` in under 1 s. **Cold-boot acceptance PASSED 2026-12-20 19:14-19:15**
+   after the user's power cycle: latest boot attempt 1 high-alloc fast-exit
+   t=39, attempt 2 `self-patch uid=0` t=44, `ROOTCHAN` t=44,
+   `masks=29 … loop-check=ok newhome=set(0),loop-started busnames=3/0` t=49;
+   `art=b2463b45`; all three busname units inactive/dead; none of the three
+   names in `busctl list`; calls failed `Destination ... not known` in under
+   1 s; `tv_health` 17/17 with the `dbusnames` check (`live-down=3/3
+   beacon=3/0`).
+   **Why the gate missed it:** the q3deps predicate reads only systemd
+   `Requires=`; a `Type=dbus` service with generated activation units is also a
+   dependency for synchronous callers. `debloat/AGENTS.md` discipline 15 now
+   records both the check and the fix; stopping the activation unit is valid
+   and keeps telemetry off. A tested alternative is unmasking `data-service`
+   with `PrivateNetwork=yes` (network namespace contained only `lo`, the bus
+   name had a real owner, and `logger_AddEventLog_Sync` returned in ~0.3 s);
+   it is not needed for the chosen fix.
+   Unverified lead from the original capture: `HomeMedia.dll` retries
+   `ws://localhost:19201` every few seconds (fast-fail, no stall seen); which
+   disabled service owns the port was not investigated.
+10. **OPEN (2026-12-20) — `com.samsung.tv.ghdaemon.service` restart-loops
+    since batch 5 disabled its app.** `ExecStart=/usr/bin/app_launcher -s
+    com.samsung.tv.ghdaemon` exits 255 and `Restart=on-failure` / `RestartSec=2`
+    retries forever: `NRestarts=3722` about 2 h 20 min after boot (one failed
+    launch every ~2.25 s), state `activating (auto-restart)`. It is
+    `debloat/AGENTS.md` discipline 14(a) again (the easysetup class), and it
+    is the only unit in that state. Not on the volume path. **Why nothing
+    flagged it:** `mask.sh`'s loop detector and `tv_health`'s `loops` check
+    look at *listed* units only, and no unit was masked for this app.
+    **Fix (needs the owner's go-ahead; one change, then verify):** either add
+    the unit to `lists/services-units.txt` (q3deps gate first; count lock
+    29 → 30), or plant the vendor opt-out the unit itself names —
+    `ConditionPathExists=!/opt/usr/share/systemd/system/com.samsung.tv.ghdaemon`
+    (the sentinel mechanism canalysis/pisa use; durable on `/opt`, no mask
+    needed). Proof: `systemctl show com.samsung.tv.ghdaemon.service -p
+    ActiveState -p NRestarts` stops changing and no unit is
+    `activating (auto-restart)`. **Detector gap to close in tooling:**
+    `tv_health` should fail on *any* unit in `activating (auto-restart)` with
+    a growing `NRestarts`, not only on listed ones.
 
 ## New falsifiable checks — from the tizen-tv-control-center cross-reference — both SETTLED 2026-11-03
 

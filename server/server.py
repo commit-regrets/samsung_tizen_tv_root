@@ -114,6 +114,16 @@ BEACON_TOKENS = []
 BEACON_TOKENS_USED = set()
 BEACON_TOKENS_FILE = LOGS / "beacon-tokens.json"
 BEACON_TOKENS_MAX = 64        # render/used entries kept (memory AND file)
+# v49.3 (2026-11-14 security review): rotation must actually REVOKE.  The used
+# set keeps old tokens so a server restart cannot orphan a running payload, but
+# that also means a leaked token stays valid forever - the 2026-11-13 rotation
+# left the public `<ROTATED_TOKEN>` acceptable (proven with a forged beacon).  This
+# file is the explicit denylist: one 8-hex token per line, '#' comments,
+# git-ignored beside the logs.  A revoked token is refused even when it is
+# still in BEACON_TOKENS/USED.  Add the retired token here AT ROTATION TIME;
+# never list the live one.
+BEACON_TOKENS_REVOKED = set()
+BEACON_TOKENS_REVOKED_FILE = LOGS / "beacon-tokens.revoked"
 
 state_lock = threading.Lock()
 tv_sock = None
@@ -182,6 +192,46 @@ def _load_beacon_tokens():
 
 
 _load_beacon_tokens()
+
+
+def _load_beacon_tokens_revoked():
+    """Read the revocation list (one 8-hex token per line, '#' comments).
+
+    Best effort: a missing/unreadable file just means nothing is revoked, so a
+    read-only logs dir can never break the accept loop.
+    """
+    try:
+        lines = BEACON_TOKENS_REVOKED_FILE.read_text(
+            encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        s = line.strip().lower()
+        if not s or s.startswith("#"):
+            continue
+        if re.fullmatch(r"[0-9a-f]{8}", s):
+            BEACON_TOKENS_REVOKED.add(s)
+    if BEACON_TOKENS_REVOKED:
+        print(f"[beacon] revoked tokens: {len(BEACON_TOKENS_REVOKED)} "
+              "(refused even when the used set still lists them)", flush=True)
+
+
+_load_beacon_tokens_revoked()
+
+
+def _beacon_token_status(tok):
+    """'ok' | 'revoked' | 'unknown' for one token; caller holds state_lock.
+
+    Revocation wins over BEACON_TOKENS/USED: a rotated or leaked token must
+    stop being accepted immediately, not only once it ages out of the set
+    (2026-11-14 security review - the 2026-11-13 rotation had left the public
+    token acceptable).
+    """
+    if tok in BEACON_TOKENS_REVOKED:
+        return "revoked"
+    if tok in BEACON_TOKENS:
+        return "ok"
+    return "unknown"
 
 
 def _drop_tv_socket():
@@ -1032,8 +1082,8 @@ def http_server():
                     if m:
                         tok = m.group(1).lower()
                         with state_lock:
-                            known = tok in BEACON_TOKENS
-                        if known:
+                            status = _beacon_token_status(tok)
+                        if status == "ok":
                             with state_lock:
                                 if tok not in BEACON_TOKENS_USED:
                                     BEACON_TOKENS_USED.add(tok)
@@ -1041,7 +1091,7 @@ def http_server():
                                 TV_PEERS.add(peer)
                             _append_beacon_line(text)
                         else:
-                            print(f"[beacon] refused {peer}: unknown beacon "
+                            print(f"[beacon] refused {peer}: {status} beacon "
                                   f"token {tok}", flush=True)
                     else:
                         with state_lock:

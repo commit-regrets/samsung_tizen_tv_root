@@ -73,7 +73,7 @@ HEALTHY = [
     line(10, 0, 9, 34, "ROOTCHAN 31337 uid=0 bind=192.0.2.10"),
     line(10, 0, 10, 35, "masks=24 stopped=24 killed=3 fail=0 missing=0 "
                         "activating=2 listed-activating=0 loop-check=ok "
-                        "newhome=set(0),loop-started"),
+                        "newhome=set(0),loop-started busnames=3/0"),
 ]
 
 # v42.0's first run: the stop loop ran out of budget (fixed in v42.1, but the

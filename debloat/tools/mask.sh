@@ -162,6 +162,47 @@ while IFS= read -r line || [ -n "$line" ]; do
   fi
 done < "$LIST"
 
+# ---- pass 2b: stop generated D-Bus activation units for masked services ----
+# systemd-dbus1-generator makes /run/systemd/generator.late/*.busname from
+# /usr/share/dbus-1/system-services/*.service.  With the service masked, a live
+# busname unit still advertises the name and kdbus holds callers until timeout
+# (the 2026-12-20 soundbar volume stall: hdmicec waiting on
+# org.tizen.tv.logger -> data-service.service).  Stopping the generated unit
+# removes the name, so callers fail immediately.  Hand-written vendor
+# .busname units are not this activation path and are left alone.
+busnames=0; busleft=0
+if [ "$MASK" = "1" ]; then
+  _listed_service() {
+    _bm_want=$1
+    while IFS= read -r _bm_line || [ -n "$_bm_line" ]; do
+      case "$_bm_line" in ''|\#*) continue ;; esac
+      _bm_unit=$(printf '%s' "$_bm_line" | tr -d '\r' | awk '{$1=$1};1')
+      [ "$_bm_unit" = "$_bm_want" ] && return 0
+    done < "$LIST"
+    return 1
+  }
+  for _bm_file in /run/systemd/generator.late/*.busname; do
+    [ -f "$_bm_file" ] || continue
+    _bm_service=$(sed -n 's/^Service=//p' "$_bm_file" | tr -d '\r' | head -n 1)
+    [ -n "$_bm_service" ] || continue
+    _listed_service "$_bm_service" || continue
+    _bm_unit=${_bm_file##*/}
+    busnames=$((busnames+1))
+    if systemctl stop "$_bm_unit" 2>/dev/null; then
+      _bm_state=$(systemctl is-active "$_bm_unit" 2>/dev/null)
+      case "$_bm_state" in
+        inactive|failed) ;;
+        *) echo "FAIL: $_bm_unit is still $_bm_state after stop"
+           busleft=$((busleft+1)); fail=$((fail+1)) ;;
+      esac
+    else
+      echo "FAIL: systemctl stop $_bm_unit"
+      busleft=$((busleft+1)); fail=$((fail+1))
+    fi
+  done
+  echo "dbus-busnames: found=$busnames left=$busleft"
+fi
+
 # ---- pass 3: kill stragglers by /proc exe (launchpad copies ignore stop) -
 killed=0; killbad=0; absent=0
 if [ "$MASK" = "1" ] && [ "$KILL" = "1" ] && [ -n "$BIND_LIST" ]; then
@@ -298,7 +339,7 @@ fi
 
 echo
 if [ "$MASK" = "1" ]; then
-  echo "summary: newly-masked=$new already=$already stopped=$stopped refusal-ok=$refused missing-units=$missing symlink-fail=$bad kill-refused=$killbad fail=$fail killed=$killed reload_ok=$reload_ok loop-check=$loopcheck activating=$loops listed-activating=$ourloops listed-running=$ourrun newhome=$newhome"
+  echo "summary: newly-masked=$new already=$already stopped=$stopped refusal-ok=$refused missing-units=$missing symlink-fail=$bad kill-refused=$killbad fail=$fail killed=$killed reload_ok=$reload_ok loop-check=$loopcheck activating=$loops listed-activating=$ourloops listed-running=$ourrun newhome=$newhome busnames=$busnames/$busleft"
 else
   echo "dry run: would mask $new new units ($already already masked, $missing missing), stop + refusal-test $n"
 fi

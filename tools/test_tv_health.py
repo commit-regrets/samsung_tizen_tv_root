@@ -40,7 +40,13 @@ def healthy():
         "activating": 1,
         "mask": {"masks": UNITS, "fail": 0, "missing": 0,
                  "activating": 1, "listed_activating": 0,
-                 "loop_check": "ok"},
+                 "loop_check": "ok", "busnames_found": 3,
+                 "busnames_left": 0, "busnames_raw": "3/0"},
+        "busnames": {
+            "org.tizen.tv.logger.busname": "inactive",
+            "org.tizen.tv.dataservice.busname": "inactive",
+            "net.auad.busname": "failed",
+        },
         "maskfiles": {
             "debloat-masks.txt": {"owner": "root", "world_writable": False,
                                   "group_writable": False, "size": 84},
@@ -63,7 +69,7 @@ def failed(r, reg=REG, units=UNITS, md5=MD5):
 def test_evaluate():
     checks = H.evaluate(healthy(), REG, UNITS, MD5)
     check("healthy TV passes every check", not failed(healthy()), str(failed(healthy())))
-    check("evaluate returns the 16 checks", len(checks) == 16, str(len(checks)))
+    check("evaluate returns the 17 checks", len(checks) == 17, str(len(checks)))
     check("check names are unique", len({c["name"] for c in checks}) == len(checks))
 
     muts = {
@@ -92,6 +98,15 @@ def test_evaluate():
         "loops (loop-check failed)": lambda r: r["mask"].update(loop_check="failed"),
         "loops (mask fail)": lambda r: r["mask"].update(fail=1),
         "loops (mask missing)": lambda r: r["mask"].update(missing=1),
+        "dbusnames (live activation unit active)": lambda r:
+            r["busnames"].update({"org.tizen.tv.logger.busname": "active"}),
+        "dbusnames (live state unreadable)": lambda r: r.update(busnames=None),
+        "dbusnames (beacon missing)": lambda r: r["mask"].update(
+            busnames_found=None, busnames_left=None, busnames_raw=None),
+        "dbusnames (beacon reports leftover)": lambda r: r["mask"].update(
+            busnames_left=1, busnames_raw="3/1"),
+        "dbusnames (beacon count disagrees with live)": lambda r:
+            r["mask"].update(busnames_found=2),
         "sentinels": lambda r: r.update(sentinels=1),
         "smarthome": lambda r: r.update(easysetup="inactive"),
         "autoupdate (system on)": lambda r: r["autoupdate"].update(system="1"),
@@ -153,6 +168,11 @@ def test_read():
                     "2026-10-30 14:05 /opt/usr/data/debloat-kill.txt\n"
                     f"IL={'a' * 32}-{'a' * 32}\n"
                     f"NI={'b' * 32}-{'b' * 32}")
+        if "generator.late" in cmd:
+            return ("org.tizen.tv.logger.busname inactive\n"
+                    "org.tizen.tv.dataservice.busname inactive\n"
+                    "net.auad.busname failed\n"
+                    "__BN_DONE__")
         if "is-enabled" in cmd:
             return "masked=3 bad=0"
         if "find /run" in cmd:
@@ -171,7 +191,8 @@ def test_read():
         f"start uid=5001 pid=1 art={MD5}\n"
         "2026-01-01T00:00:05 DSHROOT tok=deadbeef t=10s masks=29 "
         "stopped=29 killed=1 fail=0 missing=0 activating=1 "
-        "listed-activating=0 loop-check=ok newhome=set(1),loop-active\n",
+        "listed-activating=0 loop-check=ok newhome=set(1),loop-active "
+        "busnames=3/0\n",
         encoding="utf-8")
     r = H.read("198.51.100.1", run=fake, log=log)
     check("read: uid and caps", r["uid"] == 0 and r["caps"] == H.FULL_CAPS, str((r["uid"], r["caps"])))
@@ -185,6 +206,16 @@ def test_read():
     check("read: mask beacon parsed", r["mask"]["listed_activating"] == 0
           and r["mask"]["loop_check"] == "ok" and r["mask"]["masks"] == 29,
           str(r["mask"]))
+    check("read: generated busname live states parsed",
+          r["busnames"] == {
+              "org.tizen.tv.logger.busname": "inactive",
+              "org.tizen.tv.dataservice.busname": "inactive",
+              "net.auad.busname": "failed",
+          }, str(r["busnames"]))
+    check("read: busnames beacon field parsed",
+          r["mask"]["busnames_found"] == 3
+          and r["mask"]["busnames_left"] == 0
+          and r["mask"]["busnames_raw"] == "3/0", str(r["mask"]))
     check("read: easysetup", r["easysetup"] == "active", r["easysetup"])
     check("read: bootrow", r["bootrow"] == 1, str(r["bootrow"]))
     check("read: autoupdate keys", r["autoupdate"] == {"system": "0", "user": "0"},

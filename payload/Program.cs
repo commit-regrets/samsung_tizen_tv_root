@@ -1548,6 +1548,13 @@ internal static class Program
     const string PkgDb = "/opt/dbspace/.pkgmgr_parser.db";
     const string SentinelDir = "/opt/usr/share/systemd/system";
     const string MaskRunDir = "/run/systemd/system";
+    // v50: dbus1-generator emits one .busname unit per D-Bus activation file.
+    // If the generated unit keeps the name registered while its service is
+    // masked, kdbus holds a caller's message for the whole method timeout
+    // instead of returning "no owner" (the 2026-12-20 soundbar volume stall:
+    // hdmicec -> org.tizen.tv.logger -> data-service.service).  Stop those
+    // activation units too so callers fail immediately.
+    const string GeneratorLateDir = "/run/systemd/generator.late";
     // /run is deliberately not searched for existence: our own mask lives there.
     static readonly string[] UnitDirs = {
         "/etc/systemd/system", "/usr/lib/systemd/system",
@@ -1601,6 +1608,62 @@ internal static class Program
     static bool RunOk(string cmd)
     {
         return Run(cmd + " && echo __OK || echo __FAIL").Contains("__OK");
+    }
+
+    // Return the generated busname units whose Service= is one of the masked
+    // units.  Only generator.late is searched: the vendor's hand-written
+    // *.busname units (SWU/firmware) return an error promptly and are not the
+    // kdbus activation path that hangs.  readOk=false is reported, never
+    // treated as "nothing to do".
+    static List<string> GeneratedBusNamesFor(HashSet<string> services, out bool readOk)
+    {
+        var found = new List<string>();
+        readOk = true;
+        try
+        {
+            if (!Directory.Exists(GeneratorLateDir)) return found;
+            foreach (string path in Directory.GetFiles(GeneratorLateDir, "*.busname"))
+            {
+                try
+                {
+                    string service = null;
+                    foreach (string raw in File.ReadAllLines(path))
+                    {
+                        string line = raw.Trim();
+                        if (line.StartsWith("Service=", StringComparison.Ordinal))
+                        {
+                            service = line.Substring("Service=".Length).Trim();
+                            break;
+                        }
+                    }
+                    if (service != null && services.Contains(service))
+                        found.Add(Path.GetFileName(path));
+                }
+                catch { readOk = false; }
+            }
+        }
+        catch { readOk = false; }
+        return found;
+    }
+
+    static int ActiveUnitCount(string names, string output)
+    {
+        int left = 0, seen = 0;
+        foreach (string raw in output.Split('\n'))
+        {
+            string state = raw.Trim();
+            if (state.Length == 0) continue;
+            seen++;
+            if (state == "active" || state == "activating" || state == "reloading" ||
+                state == "deactivating") left++;
+        }
+        // is-active prints one line per unit.  An unreadable/short answer must
+        // not look like success.
+        int expected = 0;
+        foreach (char c in names) if (c == ' ') expected++;
+        expected++;
+        if (seen < expected) return -1;
+        return left;
     }
 
     static void MaskServices()
@@ -1706,6 +1769,35 @@ internal static class Program
         }
         else Beacon("masks counters unverified (list-units failed)");
 
+        // v50: stop the generated D-Bus activation units for the masked
+        // services.  Without this the bus still advertises the name and a
+        // kdbus call waits its full timeout (measured 3 s in hdmicec-service).
+        // Do it after the service stop window: once the busname unit is dead
+        // it stays dead, so calls fail fast until the next boot/payload start.
+        bool busReadOk;
+        var busNames = GeneratedBusNamesFor(new HashSet<string>(live), out busReadOk);
+        int busLeft = 0;
+        bool busCheckOk = true;
+        if (!busReadOk)
+        {
+            fail++;
+        }
+        else if (busNames.Count > 0)
+        {
+            string busList = string.Join(" ", busNames);
+            Run("systemctl --no-block stop " + busList);
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(i == 0 ? 150 : 200);
+                busLeft = ActiveUnitCount(busList, Run("systemctl is-active " + busList));
+                if (busLeft < 0) { busCheckOk = false; break; }
+                if (busLeft == 0) break;
+            }
+            if (busLeft < 0) fail++;
+            else if (busLeft > 0) fail += busLeft;
+        }
+        else busLeft = 0;
+
         // Picture guard: the avocd new_home flag can be re-set by Samsung code
         // at any time, so one SetNewHome + verify is not enough - install the
         // persistent 30 s loop (tcc's proven form) as a transient unit.
@@ -1744,7 +1836,10 @@ internal static class Program
         Beacon("masks=" + masks + " stopped=" + stopped + " killed=" + killed +
                " fail=" + fail + " missing=" + missing +
                " activating=" + activating + " listed-activating=" + listedActive +
-               " loop-check=" + loopCheck + " newhome=" + newhome);
+               " loop-check=" + loopCheck + " newhome=" + newhome +
+               " busnames=" + (!busReadOk ? "unreadable"
+                             : !busCheckOk ? "unverified"
+                             : busNames.Count + "/" + Math.Max(busLeft, 0)));
     }
 
     // v49: the app half of the debloat.  Cheap on a healthy boot - one

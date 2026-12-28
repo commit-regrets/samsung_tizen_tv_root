@@ -4,11 +4,16 @@ This tree is **research code that owns the TV it runs on**. Before making a copy
 public, run the gate and reset the history — the working tree and the git
 history fail different checks.
 
-## 1. Gate the tree
+## 1. Gate the copy
+
+Create the sanitized copy first (`python tools/sanitize_for_public.py
+<private-tree> <copy>`), `cd` into it, and run the gates **there**: the private
+tree legitimately contains every token the gate looks for, while the copy is
+what ships.
 
 ```sh
-python tools/test_all.py                      # every offline layer, incl. docs gates
-python tools/sanitize_for_public.py --check   # tree is clean of known + tok= tokens
+python tools/test_all.py                      # every runnable offline layer (2 skips in a copy)
+python tools/sanitize_for_public.py --check   # copy is clean of known + tok= tokens
 python tools/embed_physrpc.py --check         # page == blob
 python tools/build_physrpc.py --check-embedded # blob == physrpc.S
 python tools/update_state.py --check          # AGENTS state row == artifacts
@@ -20,6 +25,10 @@ deploy rotates the beacon token; if the docs are updated with the new value,
 `--check` fails until it is placeholdered (or `tools/sanitize_for_public.py`
 copy mode rewrites it). `tok=deadbeef` is the documented forged-token example
 and is allowed.
+
+Two layers do not run in a copy, by design (see §4): the token-redaction
+selftest (its fixtures are placeholders there) and the push-guard selftest (the
+private guard is not shipped). `test_all` reports both as SKIP, not PASS.
 
 ## 2. Reset the history — this is the actual blocker
 
@@ -69,6 +78,14 @@ git branch -D public
 and editor/OS junk are ignored (`.gitignore` is the source of truth). Check
 `git status --short` is empty and `git ls-files | grep -E 'logs/|\.zcode|codreview'`
 prints nothing before publishing.
+
+- **`tools/hooks/pre-push` and `tools/test_push_guard.py`** — private push
+  policy, not project content: the hook's allowlist names the private backup
+  remote, and its test needs an installed hook a fresh clone cannot have.
+  `sanitize_for_public.py` drops both from every copy (`NOT_SHIPPED`), so
+  `test_all` reports the push-guard layer as SKIP there; in the private tree
+  the layer must run (a private hook without its test is a failure, not a
+  skip).
 
 ## 5. Legal / attribution
 

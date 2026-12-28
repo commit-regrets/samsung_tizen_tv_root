@@ -5,10 +5,14 @@ Covers, on a scratch tree:
     leaves the placeholders behind;
   * binary files pass through byte-identical (payload.dll / the shellcode blob
     must keep their md5s in a public copy);
-  * files under skipped trees (server/logs, payload/obj, .git) are not copied;
+  * files under skipped trees (server/logs, payload/obj, .git) and the
+    private guard tooling (NOT_SHIPPED) are not copied;
   * "10.0.301" (pinned SDK in payload/global.json) is NOT matched by the
     <WIFI_SUBNET>. Wi-Fi subnet token - the trailing dot is load-bearing;
   * --check exits 1 on a tree that still holds a token and 0 once clean.
+
+In a sanitized copy the fixtures below are placeholders, so the token checks
+cannot pass there: main() detects that and exits 77 (the documented SKIP).
 """
 import shutil
 import struct
@@ -45,6 +49,19 @@ def run(*args):
 
 
 def main() -> int:
+    # In a sanitized copy this file's own fixtures are redacted (copy mode
+    # rewrites every tracked file, SELF_FILES included), so the raw-token
+    # checks below would compare placeholders against themselves and can never
+    # pass.  The token selftest only makes sense in the private tree; report an
+    # honest skip (exit 77 = the documented layer skip for test_all).  Detect
+    # the redaction from the fixtures' own values - private literals become
+    # placeholders like <TV_IP>/<DUID> - rather than from a magic string that a
+    # fixture edit or a SUBS change could silently break (review 2026-11-18).
+    if TOKENS["tv_ip"].startswith("<") or TOKENS["duid"].startswith("<"):
+        print("SKIP: own fixtures are redacted in this copy - the token "
+              "redaction selftest only runs in the private tree")
+        return 77
+
     ok = True
 
     def check(name, cond, note=""):
@@ -89,8 +106,27 @@ def main() -> int:
         secret.parent.mkdir(parents=True)
         secret.write_text(TOKENS["tv_ip"] + " in an untracked log\n",
                           encoding="utf-8")
+        # the private push guard is tracked but must not ship (NOT_SHIPPED):
+        # the hook names the private remote and its test demands an installed
+        # hook no fresh clone has
+        guard_hook = src / "tools" / "hooks" / "pre-push"
+        guard_hook.parent.mkdir(parents=True)
+        guard_hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (src / "tools" / "test_push_guard.py").write_text(
+            "# guard selftest\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
-        subprocess.run(["git", "-C", str(src), "add", "docs", "server"],
+        # a remote is registered so the dynamic <PRIVATE_REMOTE> redaction has
+        # something to derive from (no real remote name in this file - the
+        # sanitizer's own source is published)
+        subprocess.run(["git", "-C", str(src), "remote", "add", "origin",
+                        "git@gitlab.example.org:someuser/private-repo.git"],
+                       check=True)
+        notes.write_text(notes.read_text(encoding="utf-8") +
+                         "\nbackup at git@gitlab.example.org:someuser/"
+                         "private-repo.git and someuser/private-repo\n",
+                         encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "add", "docs", "server",
+                        "tools/hooks", "tools/test_push_guard.py"],
                        check=True)
 
         # --check must fail on the dirty tree, naming the file
@@ -126,11 +162,17 @@ def main() -> int:
               "<FW_BUILD>" in out and "<FW_BUILD>" not in out)
         check("home path redacted",
               "<HOME>" in out and Path.home().name not in out)
+        check("remote URL redacted (raw + host:path + namespace/project)",
+              "<PRIVATE_REMOTE>" in out
+              and "gitlab.example.org" not in out
+              and "someuser/private-repo" not in out)
         check("forged test token allowed", "tok=deadbeef" in out)
         check("binary passthrough byte-exact",
               (dst / "server" / "payload.bin").read_bytes() == payload)
         check("skipped trees not copied", not (dst / "server" / "logs").exists()
-              and not (dst / "payload" / "obj").exists())
+              and not (dst / "payload" / "obj").exists()
+              and not (dst / "tools" / "hooks").exists()
+              and not (dst / "tools" / "test_push_guard.py").exists())
         check("untracked files not copied", not (dst / "tools").exists(),
               "the untracked secret log must not leave the tree")
 
