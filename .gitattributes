@@ -32,3 +32,8 @@
 # the debloat decision ledger: tab-separated, read by Python and by cut/awk;
 # a CR at line end would ride along in the last field on a Windows checkout
 *.tsv           text eol=lf
+
+# the private push guard has no extension, so the *.sh pin does not reach it:
+# sh has to run it (a CRLF shebang is `#!/bin/sh^M: not found`) and its selftest
+# byte-compares it against the installed .git/hooks/pre-push
+tools/hooks/pre-push   text eol=lf

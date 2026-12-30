@@ -12,7 +12,7 @@ on-boot service app.
 | Kernel | Linux 5.4.249, ARM32 (VMSPLIT_3G + HIGHMEM, no LPAE), `PAGE_OFFSET 0xC0000000`, `PHYS_OFFSET 0x20000000` |
 | Browser | Chromium 120.0.6099.5 (`SamsungBrowser/7.0`) |
 | Root | `uid=0`, `CapEff=0x3fffffffff` |
-| Persistent payload | repo **v47** (current md5/size in the `AGENTS.md` state row); `payload_backup.dll` keeps the previous build |
+| Persistent payload | repo **v50** (current md5/size in the `AGENTS.md` state row); `payload_backup.dll` keeps the previous build |
 | Root channel | TCP **31337** on the TV, line protocol, replies end with `__END__` |
 
 ## Quick start
@@ -52,7 +52,9 @@ manual fallback: [`docs/USAGE.md`](docs/USAGE.md).
    own task through a forked child's `real_parent`, and zero the credentials.
 4. **Persistence** — replace the IL assembly of a stock `app_onboot` service with
    a .NET payload that repeats the physmap/cred patch at every boot, closes its
-   node and serves a root command channel on TCP 31337.
+   node and serves a root command channel on TCP 31337. Once debloating is
+   armed on the TV, the same boot step also re-applies that policy every time
+   (next section).
 
 No GPU CVE, no kernel exploit, no signed module. The physmap is the interesting
 part; the stage-by-stage writeup with the measured constants is
@@ -80,6 +82,14 @@ its only dependency. The payload re-asserts the durable service masks at every
 boot on its own, and `root.ps1` runs a debloat health check (`tools/tv_health.py`)
 against `debloat/registry.tsv` after a deploy.
 
+Masking a D-Bus-activated service needs one extra step (payload v50). systemd
+generates a D-Bus *activation* unit for such a service, and while that unit is
+up, a caller of the service's bus name waits for its full timeout instead of
+failing. On the test unit that was a visible bug: with a soundbar on eARC every
+volume step froze for 3 s while `data-service` (the KPI log server) was masked.
+The boot step therefore also stops those generated units, so such calls fail
+immediately and the service can stay masked.
+
 **Rooting and debloating are separate steps.** The deploy installs only the
 *policy* — `deploy.sh` fetches `services-units.txt` (29 units),
 `services-bind.txt` (23 kill binaries), `debloat-apps.txt` (the registry's 73
@@ -88,11 +98,11 @@ re-applies the service masks at every boot. The *app disables* — the 73
 `package_app_info.app_disable` rows and the canalysis/pisa sentinels — are
 written by `debloat/tools/apply.sh`, a one-time per-TV run that also records an
 undo log and arms `/opt/usr/data/debloat-enforce`; with that marker present the
-v49 payload repairs any row an update reset (and re-plants the sentinels) at
-every boot. On a TV where the apply has never run, the payload beacons
-`apps skip (not armed)` and `tv_health` reports drift (`applied`/`count`/
-`sentinels`); `root.ps1` then exits 4 (deploy succeeded, acceptance did not) —
-use `-SkipHealth` or run the apply first.
+payload repairs any row an update reset (and re-plants the sentinels) at every
+boot (that step arrived in v49). On a TV where the apply has never run, the
+payload beacons `apps skip (not armed)` and `tv_health` reports drift
+(`applied`/`count`/`sentinels`); `root.ps1` then exits 4 (deploy succeeded,
+acceptance did not) — use `-SkipHealth` or run the apply first.
 
 ## After rooting — TV behaviour
 
@@ -100,10 +110,15 @@ Two TV-side behaviours are commonly worth changing once rooted. Neither is part
 of the payload — both are ordinary settings stored on the TV (`/opt/dbspace`),
 so a fresh root (or a stock set) keeps stock behaviour until you set them.
 
-- **Samsung TV Plus opens at power-on.** Two independent switches are involved
-  (the TV Plus autorun key *and* the Start Screen Option target); the
-  "Autorun Last App" setting is a third, unrelated one. Explanation, exact
-  keys, verify and revert: [`docs/TVPLUS-AUTOSTART.md`](docs/TVPLUS-AUTOSTART.md).
+- **Samsung TV Plus opens at power-on.** Two independent switches (the TV Plus
+  autorun key *and* the Start Screen Option target) stop the original launch
+  paths and are still needed; the "Autorun Last App" setting is a third,
+  unrelated one. Since the TV Plus 8.3.x update they are no longer enough on
+  their own: the system's web-app service also *prelaunches* the app
+  (`launch_mode=backgroundAtStartup`). A manifest change tried on the test unit
+  did not stop that, so there is no confirmed fix short of disabling the app.
+  What was tried, the evidence, how to check it and the revert steps:
+  [`docs/TVPLUS-AUTOSTART.md`](docs/TVPLUS-AUTOSTART.md).
 - **Samsung updates.** Firmware OTA, store apps and built-in (preload) apps are
   three separate paths. A preload update resets the debloat rows and drops the
   vendor sentinels — that is how the disabled ad services came back on
@@ -115,7 +130,7 @@ so a fresh root (or a stock set) keeps stock behaviour until you set them.
 
 | Document | Contents |
 |---|---|
-| [`docs/TVPLUS-AUTOSTART.md`](docs/TVPLUS-AUTOSTART.md) | stopping Samsung TV Plus at power-on: the two keys, the boot helper, verify and revert |
+| [`docs/TVPLUS-AUTOSTART.md`](docs/TVPLUS-AUTOSTART.md) | Samsung TV Plus at power-on: the two original keys, why they stopped being enough after the TV Plus 8.3.x update, the prelaunch path, what was tried, how to check it, revert |
 | [`docs/SAMSUNG-UPDATES.md`](docs/SAMSUNG-UPDATES.md) | the three update paths, turning them off, and how an update re-adds the disabled ad services |
 | [`docs/USAGE.md`](docs/USAGE.md) | running it: options, prompts, expected output, uninstall detail, recovery |
 | [`docs/EXPLOIT.md`](docs/EXPLOIT.md) | the chain stage by stage, with the firmware-specific constants |
@@ -128,6 +143,7 @@ so a fresh root (or a stock set) keeps stock behaviour until you set them.
 | [`docs/SERVER-HOSTING.md`](docs/SERVER-HOSTING.md) | the PC-side server: how it must run, the silent-death trap, firewall, logs |
 | [`docs/SCRIPT-REVIEW.md`](docs/SCRIPT-REVIEW.md) | production-readiness audit of the scripts |
 | [`docs/TESTING.md`](docs/TESTING.md) | the test layers, offline and on-TV, and what each catches |
+| [`docs/PUBLISHING.md`](docs/PUBLISHING.md) | publishing a copy of this repository: the sanitizer gate, why public history is reset, and which private tool files never ship |
 | [`docs/LOGGUIDE.md`](docs/LOGGUIDE.md) | every beacon and tool error decoded, with next steps |
 | [`docs/REFERENCE-MATERIALS.md`](docs/REFERENCE-MATERIALS.md) | where to download firmware / GPL sources / sim tooling for your own model |
 | [`docs/REVIEW-HISTORY.md`](docs/REVIEW-HISTORY.md) | closed review findings and their evidence (archive) |
@@ -198,9 +214,11 @@ is specific to Chromium 120. The short version:
 
 **Read-reliability limits found on the test unit:** the linear map ends at
 VA `0xF0400000` (above it is vmalloc/module space — no valid translation),
-and a 156 MiB no-map carve-out (VA `0xE0000000`–`0xE9C00000`) returns
-device-buffer content, not kernel memory — task/cred objects never live
-there. The top 104 MiB below `0xF0400000` does read. Past PA `0x46000000`
+and a 156 MiB no-map carve-out (VA `0xE0000000`–`0xE9C00000`) is real RAM that
+the kernel does allocate from — task and cred objects can live there — but the
+video nodes' view of it is display/DMA buffers, so those objects cannot be
+read back: a pointer into that band is unreadable, not misplaced. The top
+104 MiB below `0xF0400000` does read. Past PA `0x46000000`
 the browser stub's video30 wedged during measurement — potentially
 system-fatal with hours of delay; never read there except a planned
 diagnostic. When porting, test a known low page and a known high page on the

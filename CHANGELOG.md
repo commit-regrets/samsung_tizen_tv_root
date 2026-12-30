@@ -15,6 +15,123 @@ entry is an incomplete change. `AGENTS.md` repeats this rule for agents.
 
 ---
 
+## 2026-12-30 — docs: README refreshed for v50; TV Plus — the 2026-12-20 manifest change did not stop the prelaunch
+
+**Why:** after the `0ae1878` release the owner noticed the public README was
+not updated. It was last touched with v49 and still said the payload is v47,
+called the app-repair step "the v49 payload", presented the two-key TV Plus
+fix as sufficient, and predated the v50 busname fix and the carve-band
+correction of 2026-11-05.
+
+**README.md**
+
+- State table: payload v47 -> v50 (still pointing at the `AGENTS.md` state
+  row for md5/size - the docs gate forbids artifact numbers outside it).
+- "How it works" step 4 and the debloat section now say what the boot step
+  re-applies, including the v50 step: masking a D-Bus-activated service also
+  needs its generated activation unit stopped, or callers of the bus name wait
+  out their timeout (the soundbar volume stall).
+- TV behaviour: the two TV Plus keys are necessary but no longer sufficient
+  since the TV Plus 8.3.x update; there is no confirmed fix short of
+  disabling the app (observation below).
+- Porting: the 156 MiB carve band is real RAM the kernel allocates from whose
+  contents the video nodes cannot read back. The README still said kernel
+  objects never live there - refuted 2026-11-05 (`OPEN-ISSUES` item 2).
+- Documentation table: the TV Plus row rewritten; `docs/PUBLISHING.md` added
+  (it explains why two private tool files are absent from a public copy).
+- `debloat/README.md`: the contract sentence no longer calls the mask replay
+  "unchanged in v46" (v49 and v50 extended it).
+- `docs/OPEN-ISSUES.md`: the "Current state" heading still said TV runs v48
+  (it introduced the 2026-11-05 snapshot below it). The heading now carries
+  the current facts (v50, 73 rows, 29 masks, `tv_health` 17/17 on
+  2026-12-20) and a pointer to the kept snapshot; "SmartThings online /
+  hardware lanes green" were 2026-11-05 observations and are no longer
+  claimed in the heading.
+
+**TV Plus observation (read-only, over the root channel; no TV change).**
+To word the README's TV Plus status, the pending cold-boot check of the
+2026-12-20 entry was looked at on the live set, up since a 2026-12-28 boot the
+PC did not witness (the server was not running). The runtime manifest still
+reads `prelaunch.support=false`, yet TV Plus is running: a `/usr/bin/wrt`
+process with `HEPsqFNie0.tvplusstandalone` on its command line, started about
+37 minutes after boot, `launch_mode=backgroundAtStartup` (decoded from the
+base64 app-control extra) - the prelaunch path again. So the runtime-manifest
+edit is not sufficient; whether the read-only package copy governs is open.
+Not observed: whether it took the foreground, and what triggered the launch
+37 minutes in. `widgetinfo` did not record that launch, so it is not an
+indicator.
+
+Two corrections to the check itself went into `docs/TVPLUS-AUTOSTART.md`: the
+old verify criterion ("no process whose executable is under the app
+directory") can never match, because a web app's process executable is
+`/usr/bin/wrt` - the doc now scans command lines, notes `CLK_TCK` 250 for
+start times, and says to look again within the first hour; and its status
+line now reads "no confirmed fix". `tv_health` does not check any of this
+(unchanged).
+
+Still the owner's decision: disable the app (`pkgcmd -D` - guaranteed, but it
+blocks manual launching), or keep investigating what triggers the preload.
+
+**Private tree only - the push-guard selftest was red on a checkout artifact.**
+`tools/test_all.py` failed just its `push-guard` layer: the working-tree copy
+of `tools/hooks/pre-push` had been rewritten with CRLF (its mtime says
+2026-12-20; the committed blob is LF), so the selftest's byte comparison with
+the installed hook and its LF check failed. The file has no extension, so the
+`*.sh` LF pin never reached it. `.gitattributes` now pins
+`tools/hooks/pre-push` to LF, and the working copy was restored from the
+committed blob. The pin is the change; the restore is this machine only.
+
+## 2026-12-28 — ops: public release `0ae1878` - v50, the `dbusnames` health check and the 2026-11-17 publish tooling reach the public repo
+
+**Why:** the public `main` was still the 2026-11-13 snapshot (`5cef160`). The
+2026-11-17 "rev 3" snapshot was prepared in a staging folder but never pushed,
+and the 2026-12-20 work (v50, the soundbar-volume fix) came after it, so none
+of it was public (owner, 2026-12-28: "this was not pushed to github").
+
+**What shipped:** public `main` `5cef160..0ae1878` - "Public release
+2026-12-28: payload v50 (generated D-Bus activation units stopped; soundbar
+volume stall fixed), dbusnames health check, publish tooling, TV Plus
+prelaunch findings" - one commit on top of the previous snapshot
+(fast-forward, no force): 27 files, +1140/-237. It carries `payload/Program.cs`
++ `server/payload.dll` v50 (48,128 B), the `dbusnames` check and its tests,
+`debloat/tools/mask.sh` + `registry.tsv`, the docs and this changelog through
+2026-12-20, and the sanitizer changes of 2026-11-17. Because of `NOT_SHIPPED`
+the public tree loses `tools/hooks/pre-push` and `tools/test_push_guard.py`
+(both had shipped with the 11-13 snapshot).
+
+**How (the documented procedure, unchanged):** sanitized copy built from the
+clean private tree at `9292b95` with `tools/sanitize_for_public.py` into a
+fresh folder (137 tracked files copied, 71 untracked skipped, 2 private files
+dropped); the five gates run in the copy - `test_all` green with the two
+by-design SKIPs (`sanitize`, `push-guard`), `sanitize --check`, `embed
+--check`, `build --check-embedded`, `update_state --check`; then the copy was
+mirrored into the separate staging clone (no hook, GitHub as its only
+remote), `--check` and the three cheap gates re-run on the staged tree, and
+the push made from there - never from this private tree.
+
+**Beyond the sanitizer's token list:** none of the 19 beacon tokens the server
+has ever accepted (used + revoked) occurs anywhere in the copy - text, or the
+DLL's bytes in UTF-8 and UTF-16; no LAN IP beyond test fixtures and the
+already-public `192.168.1.50` usage example; no Windows path, user name or PC
+hostname; no MAC or email; every 8-hex value on the added lines classified
+(artifact md5 prefixes, a date in backup file names, synthetic test tokens).
+The two 11-14 "ops" entries name the backup only as "private GitLab".
+
+**Known consequences:**
+
+- The open DU7170 port PR (#1, head `994759a`, based on `5cef160`) now
+  conflicts in `CHANGELOG.md` (both add entries on top) and in
+  `server/payload.dll` (binary - unavoidable with any payload update on
+  `main`); a `git merge-tree` simulation showed `docs/OPEN-ISSUES.md` and
+  `server/server.py` merging cleanly. The PR needs a rebase.
+- One cosmetic dangling link: the 2026-11-13 ops entry (below) links to
+  `tools/hooks/pre-push`, which the public tree no longer has
+  (`docs/PUBLISHING.md` §4 says why). Left as historical wording.
+- Local leftovers: the sanitized copy `../tvroot-pub-2026-12-28/` (the gate
+  run leaves `server/logs/` and `__pycache__` in it) is disposable, and the
+  never-pushed 2026-11-17 folder `../tvroot-rev3/` is superseded by this
+  release.
+
 ## 2026-12-20 — TV state: TV Plus still prelaunched after its 8.3.025 update; launcher path found, targeted manifest change pending cold boot
 
 Owner reported Samsung TV Plus still opening after a restart. The two settings

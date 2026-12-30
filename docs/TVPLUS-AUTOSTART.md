@@ -5,6 +5,11 @@ Symptom: the set opens **Samsung TV Plus** (app id
 different mechanisms have been found on this TV; the old two-key fix is not
 enough after the TV Plus 8.3.x update.
 
+**Status 2026-12-30: no confirmed fix.** The two keys are still needed, and
+the manifest change described below did **not** stop the prelaunch (observed
+on a boot from 2026-12-28). The only guaranteed option remains disabling the
+app.
+
 ## The original two settings (still needed)
 
 | Control | Buxton key (system + user) | What it does |
@@ -65,7 +70,7 @@ Resetting `db/boot/last_service` (was `vc-service`), clearing
 overwrote them again on the next boot. The originals are saved in
 `/opt/usr/data/tvplus-autostart-state-20261220.bak`.
 
-## Current targeted change (cold-boot verification pending)
+## Targeted change tried 2026-12-20 — it did not stop the prelaunch
 
 With TV Plus stopped (not disabled), its runtime manifest was changed from
 `prelaunch.support=true` to `false`:
@@ -80,11 +85,27 @@ With TV Plus stopped (not disabled), its runtime manifest was changed from
 The inner package copy
 `/opt/usr/apps/HEPsqFNie0/res/wgt/config.xml` is on read-only storage and still
 says `true` (backup: `/opt/usr/data/tvplus-prelaunch-wgt-config.bak`). It is
-not yet known whether `litewebappservice` reads the patched runtime copy or the
-read-only package copy. **No cold boot has been done after this manifest edit.**
-If the change works, TV Plus remains installed and should still launch
-manually; it simply no longer opts into prelaunch. A TV Plus update can
-overwrite the edited manifest.
+not known whether `litewebappservice` reads the patched runtime copy or the
+read-only package copy. A TV Plus update can overwrite the edited manifest.
+
+**Observation 2026-12-30 (read-only, over the root channel).** The set had
+been up since 2026-12-28 about 14:35 local. The edited runtime manifest still
+read `prelaunch.support ... value="false"` and `bstr_tvplus_mode` was absent —
+and TV Plus was running: a `/usr/bin/wrt` process (pid 7993 at the time) whose
+command line is `HEPsqFNie0.tvplusstandalone`, started about 37 minutes after
+boot (field 22 of `/proc/<pid>/stat` = 558821 ticks at `CLK_TCK` 250), with
+the app-control extra `http://samsung.com/appcontrol/data/launch_mode` =
+`backgroundAtStartup` (base64 in the command line) — the same prelaunch mode
+as on 2026-12-20. Its parent is `launchpad-process-pool`, so the requester is
+not visible from the process tree. The runtime-manifest edit is therefore
+**not sufficient**; whether the read-only package copy is what counts is
+still open. Not observed: whether it took the foreground (on the failing
+2026-12-20 boots it was fullscreen by t≈39 s; here it started 37 minutes in)
+and what triggered the launch at that moment. The `widgetinfo` recent-use
+record did **not** change in that boot (standalone `launch_date`
+2026-12-24 21:54:48, `use_count` 3; deeplinker `launch_date`
+2026-12-20 20:20:58, `use_count` 1), so that record is not an indicator of a
+prelaunch.
 
 The guaranteed fallback is to disable the app with `pkgcmd -D`; the owner
 declined that because it also blocks manual launching (`pkgcmd -A` re-enables
@@ -95,12 +116,31 @@ it). Do not disable it without a fresh decision.
 - Both layers: `Boolean: False` for `autorun_tv_plus`, `Int32: 1` for
   `auto_start`; `/opt/usr/apps/tvplus_autorun_enable` absent.
 - `/opt/usr/apps/bstr_tvplus_mode` absent; `bstr_csfs_mode` present.
-- After a mains cold boot, no process whose executable is under
-  `/opt/usr/apps/HEPsqFNie0` should exist, and the current fullscreen app
-  should be `com.samsung.tv.csfs`.
+- After a mains cold boot, no TV Plus process should exist, and the current
+  fullscreen app should be `com.samsung.tv.csfs`. A TV Plus process is a
+  `/usr/bin/wrt` process whose **command line** names
+  `HEPsqFNie0.tvplusstandalone` — its executable is the web runtime, *not*
+  under `/opt/usr/apps/HEPsqFNie0`, so a scan by executable path finds
+  nothing even while the app runs (found 2026-12-30):
+
+  ```sh
+  for p in /proc/[0-9]*; do
+    case "$(xargs -0 echo < $p/cmdline 2>/dev/null)" in
+      *HEPsqFNie0.tvplusstandalone*) echo "TV PLUS pid=${p#/proc/}";;
+    esac
+  done
+  ```
+
+  Its start time is field 22 of `/proc/<pid>/stat` in clock ticks
+  (`getconf CLK_TCK` = 250 here), and the base64 `launch_mode` extra in its
+  command line decodes to `backgroundAtStartup` when the prelaunch path
+  started it.
 - Check the first seconds after boot, not minutes later: on a failed cold boot
   TV Plus was already started well before `tv_health` or the root channel
-  appeared.
+  appeared. On the 2026-12-28 boot it started 37 minutes in, so also check
+  again within the first hour.
+- The `widgetinfo` recent-use record is not an indicator: the 2026-12-28
+  prelaunch did not update it.
 
 ## Revert
 

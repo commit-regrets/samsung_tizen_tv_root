@@ -7,7 +7,13 @@
 > Step log:
 > [docs/SMARTTHINGS-OFFLINE-2026-10-30.md](SMARTTHINGS-OFFLINE-2026-10-30.md).
 
-## Current state — 2026-11-05 (TV runs v48; 73 app rows; 29-unit durable masks; SmartThings online; all hardware lanes green)
+## Current state — 2026-12-30 (TV runs v50; 73 app rows; 29-unit durable masks; tv_health 17/17 on 2026-12-20)
+
+The state snapshot below is from 2026-11-05, when the TV ran **v48**
+(`bf3df7dc…`). The current payload is **v50** (`b2463b45…`, deployed
+2026-12-20, cold-boot verified; `CHANGELOG.md` 2026-12-20 has the evidence);
+the newest boot marker (2026-12-28) shows `apps n=73 … fail=0` and
+`masks=29 … busnames=3/0`.
 
 TV: **v48** (`bf3df7dc…`, 43,008 B), deployed 2026-11-04 22:01 and cold-boot
 verified 22:11. Rooted via 31337. Every beacon carries `tok=<BEACON_TOKEN>`

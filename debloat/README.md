@@ -9,9 +9,10 @@ from the same list.
 speaking the 31337 line protocol. That shell is provided by the rooting
 toolkit in this same repository (`root.ps1` / `tools/root_shell.py`); this
 folder never roots anything itself and has no opinion about how the root
-was obtained. The payload (the v42 mask-replay mechanism, unchanged in v46,
-deployed 2026-11-01) re-asserts the service mask list
-from the root-owned policy path at every boot.
+was obtained. The payload (the v42 mask-replay mechanism, extended in v49 by
+the app-row repair and in v50 by stopping the generated D-Bus activation units
+of the masked services) re-asserts the service mask list from the root-owned
+policy path at every boot.
 
 ## Layout
 
